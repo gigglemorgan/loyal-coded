@@ -307,3 +307,15 @@ impl Render for Editor {
             )
     }
 }
+
+impl Editor {
+    pub fn save(&mut self) {
+        match std::fs::write(&self.path, self.text.to_string()) {
+            Ok(()) => {
+                self.saved = self.text.clone();
+                self.status = "Kaydedildi".into();
+            }
+            Err(e) => self.status = format!("Kaydedilemedi: {e}"),
+        }
+    }
+}

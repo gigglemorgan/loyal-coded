@@ -7,14 +7,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const COMMANDS: [&str; 4] = ["Save", "Close Tab", "Next Tab", "Refresh File Tree"];
+
 pub struct Workspace {
     root: PathBuf,
     expanded: HashSet<PathBuf>,
-    rows: Vec<(PathBuf, usize, bool)>, // yol, derinlik, klasör mü
+    rows: Vec<(PathBuf, usize, bool)>,
     tabs: Vec<Entity<Editor>>,
     active: usize,
     message: String,
-    closing: Option<usize>, // kaydedilmemiş sekme için onay
+    closing: Option<usize>,
+    focus: FocusHandle,
+    palette_focus: FocusHandle,
+    query: Option<String>,
+    selected: usize,
+    files: Vec<String>,
 }
 
 fn list(dir: &Path, depth: usize, open: &HashSet<PathBuf>, out: &mut Vec<(PathBuf, usize, bool)>) {
@@ -26,13 +33,42 @@ fn list(dir: &Path, depth: usize, open: &HashSet<PathBuf>, out: &mut Vec<(PathBu
         .filter(|e| e.file_name() != ".git")
         .map(|e| (e.path(), e.path().is_dir()))
         .collect();
-    items.sort_by_key(|(p, is_dir)| (!is_dir, p.clone())); // önce klasörler
+    items.sort_by_key(|(p, is_dir)| (!is_dir, p.clone()));
     for (path, is_dir) in items {
         out.push((path.clone(), depth, is_dir));
         if is_dir && open.contains(&path) {
             list(&path, depth + 1, open, out);
         }
     }
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if out.len() >= 5000 {
+            return;
+        }
+        let path = e.path();
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            if !["target", ".git", "node_modules"]
+                .iter()
+                .any(|n| e.file_name() == *n)
+            {
+                walk(root, &path, out);
+            }
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().into_owned());
+        }
+    }
+}
+
+fn matches(text: &str, query: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut chars = lower.chars();
+    query.to_lowercase().chars().all(|q| chars.any(|c| c == q))
 }
 
 fn name(p: &Path) -> String {
@@ -61,6 +97,11 @@ impl Workspace {
             active: 0,
             message: String::new(),
             closing: None,
+            focus: cx.focus_handle(),
+            palette_focus: cx.focus_handle(),
+            query: None,
+            selected: 0,
+            files: vec![],
         };
         this.refresh();
         if let Some(f) = file {
@@ -75,7 +116,6 @@ impl Workspace {
     }
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        // "./a.rs" ile "a.rs" aynı sekme sayılsın
         let path = path.strip_prefix(".").unwrap_or(&path).to_path_buf();
         let p = path.to_string_lossy().into_owned();
         self.message.clear();
@@ -97,35 +137,204 @@ impl Workspace {
     }
 
     pub fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active) {
-            let focus = tab.read(cx).focus.clone();
-            window.focus(&focus, cx);
+        let focus = match self.tabs.get(self.active) {
+            Some(tab) => tab.read(cx).focus.clone(),
+            None => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        let i = self.active;
+        let Some(tab) = self.tabs.get(i) else { return };
+        if tab.read(cx).dirty() && self.closing != Some(i) {
+            self.closing = Some(i);
+            self.message = "Kaydedilmedi! Yine Ctrl+W: kapat".into();
+        } else {
+            self.tabs.remove(i);
+            self.active = i.min(self.tabs.len().saturating_sub(1));
+            self.closing = None;
+            self.message.clear();
         }
+    }
+
+    fn next_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + 1) % self.tabs.len();
+        }
+    }
+
+    fn results(&self) -> Vec<String> {
+        let Some(q) = &self.query else { return vec![] };
+        match q.strip_prefix('>') {
+            Some(c) => COMMANDS
+                .iter()
+                .filter(|x| matches(x, c.trim()))
+                .map(|x| x.to_string())
+                .collect(),
+            None => self
+                .files
+                .iter()
+                .filter(|f| matches(f, q))
+                .take(12)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    fn run(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.results().get(i).cloned() else {
+            return;
+        };
+        let is_command = self.query.take().is_some_and(|q| q.starts_with('>'));
+        if !is_command {
+            self.open(self.root.join(item), cx);
+        } else {
+            match item.as_str() {
+                "Save" => {
+                    if let Some(tab) = self.tabs.get(self.active) {
+                        tab.update(cx, |e, cx| {
+                            e.save();
+                            cx.notify();
+                        });
+                    }
+                }
+                "Close Tab" => self.close(cx),
+                "Next Tab" => self.next_tab(),
+                _ => self.refresh(),
+            }
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn palette_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let k = &ev.keystroke;
+        let count = self.results().len();
+        match k.key.as_str() {
+            "escape" => {
+                self.query = None;
+                self.focus_active(window, cx);
+            }
+            "enter" => self.run(self.selected, window, cx),
+            "up" => self.selected = self.selected.saturating_sub(1),
+            "down" => self.selected = (self.selected + 1).min(count.saturating_sub(1)),
+            "backspace" => {
+                if let Some(q) = &mut self.query {
+                    q.pop();
+                }
+                self.selected = 0;
+            }
+            _ => {
+                if let (false, Some(q), Some(s)) =
+                    (k.modifiers.control, &mut self.query, &k.key_char)
+                {
+                    q.push_str(s);
+                    self.selected = 0;
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if !k.modifiers.control || self.tabs.is_empty() {
+        if !k.modifiers.control {
             return;
         }
-        match k.key.as_str() {
-            "tab" => self.active = (self.active + 1) % self.tabs.len(),
-            "w" => {
-                let i = self.active;
-                if self.tabs[i].read(cx).dirty() && self.closing != Some(i) {
-                    self.closing = Some(i);
-                    self.message = "Kaydedilmedi! Yine Ctrl+W: kapat".into();
+        match k.key.to_lowercase().as_str() {
+            "p" => {
+                self.files.clear();
+                walk(&self.root, &self.root, &mut self.files);
+                self.files.sort();
+                self.query = Some(if k.modifiers.shift {
+                    ">".into()
                 } else {
-                    self.tabs.remove(i);
-                    self.active = i.min(self.tabs.len().saturating_sub(1));
-                    self.closing = None;
-                    self.message.clear();
-                }
+                    String::new()
+                });
+                self.selected = 0;
+                window.focus(&self.palette_focus, cx);
+                cx.notify();
+                return;
             }
+            "tab" => self.next_tab(),
+            "w" => self.close(cx),
             _ => return,
         }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    fn palette(&self, query: &str, cx: &mut Context<Self>) -> Div {
+        let items: Vec<_> = self
+            .results()
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| {
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(if i == self.selected {
+                        0x094771
+                    } else {
+                        0x252526
+                    }))
+                    .child(item)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.run(i, window, cx);
+                        }),
+                    )
+            })
+            .collect();
+
+        let panel = div()
+            .track_focus(&self.palette_focus)
+            .on_key_down(cx.listener(Self::palette_key))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .mt(px(40.0))
+            .w(px(600.0))
+            .p_1()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x252526))
+            .border_1()
+            .border_color(rgb(0x007acc))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0x3c3c3c))
+                    .child(format!("{query}|")),
+            )
+            .children(items);
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.query = None;
+                    this.focus_active(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(panel)
     }
 }
 
@@ -156,8 +365,8 @@ impl Render for Workspace {
                             this.refresh();
                         } else {
                             this.open(path.clone(), cx);
-                            this.focus_active(window, cx);
                         }
+                        this.focus_active(window, cx);
                         cx.notify();
                     }))
             })
@@ -187,8 +396,12 @@ impl Render for Workspace {
             })
             .collect();
 
+        let palette = self.query.clone().map(|q| self.palette(&q, cx));
+
         div()
+            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .relative()
             .size_full()
             .flex()
             .bg(rgb(0x1e1e1e))
@@ -240,5 +453,6 @@ impl Render for Workspace {
                             .children(self.tabs.get(self.active).cloned()),
                     ),
             )
+            .children(palette)
     }
 }
