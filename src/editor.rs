@@ -1,3 +1,4 @@
+use crate::highlight::{highlight, styled};
 use gpui::*;
 use ropey::Rope;
 
@@ -202,6 +203,7 @@ impl Render for Editor {
 
         let (a, b) = self.selection();
         let first = self.top as usize;
+        let colors = highlight(&self.path, &self.text.to_string());
         let end = (first + visible + 1).min(self.text.len_lines());
         let lines = (first..end).map(|i| {
             let s = self.line_str(i);
@@ -227,7 +229,7 @@ impl Render for Editor {
                         .bg(rgb(0x264f78)),
                 );
             }
-            body = body.child(s.replace('\t', "    "));
+            body = body.child(styled(&s, colors.get(i)));
             if i == current {
                 body = body.child(
                     div()

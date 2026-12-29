@@ -7,3 +7,6 @@ edition = "2024"
 gpui = { package = "gpui-pre", version = "=0.3.3" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.3", features = ["font-kit", "wayland", "x11"] }
 ropey = "1.6"
+tree-sitter = "0.25"
+tree-sitter-highlight = "0.25"
+tree-sitter-rust = "0.24"

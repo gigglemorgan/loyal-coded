@@ -1,4 +1,5 @@
 mod editor;
+mod highlight;
 mod workspace;
 
 use gpui::*;
