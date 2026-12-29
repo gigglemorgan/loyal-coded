@@ -166,6 +166,9 @@ impl Workspace {
 
     fn results(&self) -> Vec<String> {
         let Some(q) = &self.query else { return vec![] };
+        if let Some(text) = q.strip_prefix('?') {
+            return self.search(text);
+        }
         match q.strip_prefix('>') {
             Some(c) => COMMANDS
                 .iter()
@@ -186,6 +189,22 @@ impl Workspace {
         let Some(item) = self.results().get(i).cloned() else {
             return;
         };
+        if self.query.as_deref().is_some_and(|q| q.starts_with('?')) {
+            let mut parts = item.splitn(3, ':');
+            let (file, line) = (parts.next().unwrap_or(""), parts.next().unwrap_or("1"));
+            let line: usize = line.parse().unwrap_or(1);
+            self.query = None;
+            self.open(self.root.join(file), cx);
+            if let Some(tab) = self.tabs.get(self.active) {
+                tab.update(cx, |e, cx| {
+                    e.goto_line(line);
+                    cx.notify();
+                });
+            }
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
         let is_command = self.query.take().is_some_and(|q| q.starts_with('>'));
         if !is_command {
             self.open(self.root.join(item), cx);
@@ -244,6 +263,16 @@ impl Workspace {
             return;
         }
         match k.key.to_lowercase().as_str() {
+            "f" if k.modifiers.shift => {
+                self.files.clear();
+                walk(&self.root, &self.root, &mut self.files);
+                self.files.sort();
+                self.query = Some("?".into());
+                self.selected = 0;
+                window.focus(&self.palette_focus, cx);
+                cx.notify();
+                return;
+            }
             "p" => {
                 self.files.clear();
                 walk(&self.root, &self.root, &mut self.files);
@@ -454,5 +483,34 @@ impl Render for Workspace {
                     ),
             )
             .children(palette)
+    }
+}
+
+impl Workspace {
+    fn search(&self, text: &str) -> Vec<String> {
+        let needle = text.to_lowercase();
+        let mut out = vec![];
+        if needle.chars().count() < 2 {
+            return out;
+        }
+        for file in &self.files {
+            let path = self.root.join(file);
+            if fs::metadata(&path).map_or(true, |m| m.len() > 500_000) {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for (n, line) in content.lines().enumerate() {
+                if line.to_lowercase().contains(&needle) {
+                    let short: String = line.trim().chars().take(50).collect();
+                    out.push(format!("{file}:{}: {short}", n + 1));
+                    if out.len() >= 15 {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
     }
 }

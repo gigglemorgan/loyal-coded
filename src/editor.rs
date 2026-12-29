@@ -330,3 +330,12 @@ impl Editor {
         }
     }
 }
+
+impl Editor {
+    pub fn goto_line(&mut self, line: usize) {
+        let line = line.saturating_sub(1).min(self.text.len_lines() - 1);
+        self.move_to(self.text.line_to_char(line), false);
+        self.top = line.saturating_sub(10) as f32;
+        self.follow = true;
+    }
+}
