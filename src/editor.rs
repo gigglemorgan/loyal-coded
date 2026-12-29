@@ -1,3 +1,4 @@
+mod search;
 use crate::highlight::{highlight, styled};
 use gpui::*;
 use ropey::Rope;
@@ -11,6 +12,7 @@ pub const SIDEBAR: f32 = 240.0;
 pub const TABS: f32 = 32.0;
 
 pub struct Editor {
+    find: Option<search::Find>,
     pub focus: FocusHandle,
     text: Rope,
     saved: Rope,
@@ -44,6 +46,7 @@ impl Editor {
             top: 0.0,
             follow: true,
             char_w: 9.0,
+            find: None,
             undo: vec![],
             redo: vec![],
         }
@@ -114,6 +117,9 @@ impl Editor {
     }
 
     fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.find_key(ev, cx) {
+            return;
+        }
         let k = &ev.keystroke;
         let shift = k.modifiers.shift;
         let (a, b) = self.selection();
@@ -202,6 +208,7 @@ impl Render for Editor {
         }
 
         let (a, b) = self.selection();
+        let found = self.matches();
         let first = self.top as usize;
         let colors = highlight(&self.path, &self.text.to_string());
         let end = (first + visible + 1).min(self.text.len_lines());
@@ -229,6 +236,7 @@ impl Render for Editor {
                         .bg(rgb(0x264f78)),
                 );
             }
+            body = self.mark_matches(body, &found, &s, start);
             body = body.child(styled(&s, colors.get(i)));
             if i == current {
                 body = body.child(
@@ -258,6 +266,8 @@ impl Render for Editor {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .relative()
+            .children(self.bar(cx))
             .size_full()
             .flex()
             .flex_col()
@@ -275,6 +285,7 @@ impl Render for Editor {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            this.stop_typing();
                             let at = this.index_at(ev.position);
                             this.move_to(at, ev.modifiers.shift);
                             this.follow = true;
