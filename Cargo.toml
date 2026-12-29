@@ -1,0 +1,9 @@
+[package]
+name = "loyal-coded"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.3" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.3", features = ["font-kit", "wayland", "x11"] }
+ropey = "1.6"
