@@ -12,6 +12,7 @@ pub const SIDEBAR: f32 = 240.0;
 pub const TABS: f32 = 32.0;
 
 pub struct Editor {
+    pub bottom: f32,
     find: Option<search::Find>,
     pub focus: FocusHandle,
     text: Rope,
@@ -47,6 +48,7 @@ impl Editor {
             follow: true,
             char_w: 9.0,
             find: None,
+            bottom: 0.0,
             undo: vec![],
             redo: vec![],
         }
@@ -199,7 +201,7 @@ impl Render for Editor {
             self.char_w = f32::from(adv.width);
         }
 
-        let height = f32::from(window.viewport_size().height) - TABS;
+        let height = f32::from(window.viewport_size().height) - TABS - self.bottom;
         let visible = ((height / LINE_H) as usize).saturating_sub(2).max(1);
         let current = self.text.char_to_line(self.cursor);
         if self.follow {

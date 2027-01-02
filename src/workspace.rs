@@ -10,6 +10,8 @@ use std::{
 const COMMANDS: [&str; 4] = ["Save", "Close Tab", "Next Tab", "Refresh File Tree"];
 
 pub struct Workspace {
+    term: Option<Entity<crate::terminal::Terminal>>,
+    show_term: bool,
     root: PathBuf,
     expanded: HashSet<PathBuf>,
     rows: Vec<(PathBuf, usize, bool)>,
@@ -99,6 +101,8 @@ impl Workspace {
             closing: None,
             focus: cx.focus_handle(),
             palette_focus: cx.focus_handle(),
+            term: None,
+            show_term: false,
             query: None,
             selected: 0,
             files: vec![],
@@ -273,6 +277,28 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            "j" => {
+                self.show_term = !self.show_term;
+                let dead = self
+                    .term
+                    .as_ref()
+                    .is_some_and(|t| t.read(cx).dead.load(std::sync::atomic::Ordering::Relaxed));
+                if self.show_term && (self.term.is_none() || dead) {
+                    match crate::terminal::Terminal::open(&self.root, cx) {
+                        Ok(t) => self.term = Some(t),
+                        Err(e) => self.message = format!("Terminal açılamadı: {e}"),
+                    }
+                }
+                match &self.term {
+                    Some(t) if self.show_term => {
+                        let focus = t.read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    _ => self.focus_active(window, cx),
+                }
+                cx.notify();
+                return;
+            }
             "p" => {
                 self.files.clear();
                 walk(&self.root, &self.root, &mut self.files);
@@ -425,6 +451,14 @@ impl Render for Workspace {
             })
             .collect();
 
+        if let Some(tab) = self.tabs.get(self.active) {
+            let bottom = if self.show_term {
+                crate::terminal::HEIGHT
+            } else {
+                0.0
+            };
+            tab.update(cx, |e, _| e.bottom = bottom);
+        }
         let palette = self.query.clone().map(|q| self.palette(&q, cx));
 
         div()
@@ -479,7 +513,15 @@ impl Render for Workspace {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .children(self.tabs.get(self.active).cloned()),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .children(self.tabs.get(self.active).cloned()),
+                            )
+                            .children(self.term.clone().filter(|_| self.show_term)),
                     ),
             )
             .children(palette)
