@@ -3111,6 +3111,7 @@ dependencies = [
  "gpui-pre-platform",
  "portable-pty",
  "ropey",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-highlight",
  "tree-sitter-rust",

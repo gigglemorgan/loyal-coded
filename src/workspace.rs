@@ -17,6 +17,7 @@ const COMMANDS: [&str; 6] = [
 ];
 
 pub struct Workspace {
+    lsp: Option<crate::lsp::Lsp>,
     branch: String,
     changed: HashSet<PathBuf>,
     term: Option<Entity<crate::terminal::Terminal>>,
@@ -114,6 +115,7 @@ impl Workspace {
             show_term: false,
             branch: String::new(),
             changed: HashSet::new(),
+            lsp: None,
             query: None,
             selected: 0,
             files: vec![],
@@ -505,6 +507,7 @@ impl Render for Workspace {
             };
             tab.update(cx, |e, _| e.bottom = bottom);
         }
+        self.sync_lsp(cx);
         let palette = self.query.clone().map(|q| self.palette(&q, cx));
 
         div()
@@ -667,5 +670,58 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+impl Workspace {
+    fn sync_lsp(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active).cloned() else {
+            return;
+        };
+        let (path, text) = {
+            let e = tab.read(cx);
+            (e.path.clone(), e.saved_text().clone())
+        };
+        if !path.ends_with(".rs") {
+            return;
+        }
+        let Ok(path) = Path::new(&path).canonicalize() else {
+            return;
+        };
+        if self.lsp.is_none() {
+            match crate::lsp::Lsp::start(&self.root) {
+                Ok(lsp) => {
+                    let changed = lsp.changed.clone();
+                    self.lsp = Some(lsp);
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(100))
+                                .await;
+                            let alive = this.update(cx, |_, cx| {
+                                if changed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                                    cx.notify();
+                                }
+                            });
+                            if alive.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                Err(e) => self.message = format!("LSP açılamadı: {e}"),
+            }
+        }
+        if let Some(lsp) = &mut self.lsp {
+            lsp.sync(&path, &text);
+            let diags = lsp.diags(&path);
+            tab.update(cx, |e, cx| {
+                if e.diags != diags {
+                    e.diags = diags;
+                    cx.notify();
+                }
+            });
+        }
     }
 }

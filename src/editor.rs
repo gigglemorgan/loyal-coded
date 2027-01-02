@@ -12,6 +12,7 @@ pub const SIDEBAR: f32 = 240.0;
 pub const TABS: f32 = 32.0;
 
 pub struct Editor {
+    pub diags: Vec<crate::lsp::Diag>,
     pub bottom: f32,
     find: Option<search::Find>,
     pub focus: FocusHandle,
@@ -49,6 +50,7 @@ impl Editor {
             char_w: 9.0,
             find: None,
             bottom: 0.0,
+            diags: vec![],
             undo: vec![],
             redo: vec![],
         }
@@ -239,6 +241,7 @@ impl Render for Editor {
                 );
             }
             body = self.mark_matches(body, &found, &s, start);
+            body = self.mark_diags(body, i, &s);
             body = body.child(styled(&s, colors.get(i)));
             if i == current {
                 body = body.child(
@@ -316,7 +319,16 @@ impl Render for Editor {
                     .px_2()
                     .bg(rgb(0x007acc))
                     .text_color(rgb(0xffffff))
-                    .child(format!("{} {}  {}", self.path, mark, self.status)),
+                    .child(format!(
+                        "{} {}  {}",
+                        self.path,
+                        mark,
+                        if self.status.is_empty() {
+                            self.diag_at_cursor()
+                        } else {
+                            self.status.clone()
+                        }
+                    )),
             )
     }
 }
@@ -339,5 +351,57 @@ impl Editor {
         self.move_to(self.text.line_to_char(line), false);
         self.top = line.saturating_sub(10) as f32;
         self.follow = true;
+    }
+}
+
+impl Editor {
+    pub fn saved_text(&self) -> &Rope {
+        &self.saved
+    }
+
+    fn mark_diags(&self, mut body: Div, line: usize, s: &str) -> Div {
+        // UTF-16 sütununu ekrandaki piksele çevirir
+        let x = |column: usize| {
+            let (mut units, mut cols) = (0, 0);
+            for c in s.chars() {
+                if units >= column {
+                    break;
+                }
+                units += c.len_utf16();
+                cols += width(c);
+            }
+            cols as f32 * self.char_w
+        };
+        for d in self
+            .diags
+            .iter()
+            .filter(|d| d.line <= line && line <= d.end_line)
+        {
+            let from = if line == d.line { x(d.start) } else { 0.0 };
+            let to = if line == d.end_line {
+                x(d.end)
+            } else {
+                x(usize::MAX)
+            };
+            let color = if d.error { 0xf14c4c } else { 0xcca700 };
+            body = body.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(from))
+                    .w(px((to - from).max(self.char_w)))
+                    .h(px(2.0))
+                    .bg(rgb(color)),
+            );
+        }
+        body
+    }
+
+    fn diag_at_cursor(&self) -> String {
+        let line = self.text.char_to_line(self.cursor);
+        self.diags
+            .iter()
+            .find(|d| d.line <= line && line <= d.end_line)
+            .map_or_else(String::new, |d| d.message.clone())
     }
 }
