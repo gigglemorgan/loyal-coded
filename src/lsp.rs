@@ -18,6 +18,8 @@ pub struct Diag {
 }
 
 pub struct Lsp {
+    items: Arc<Mutex<Option<(u64, Vec<Item>)>>>,
+    next_id: u64,
     child: Child,
     input: Arc<Mutex<ChildStdin>>,
     ready: Arc<AtomicBool>,
@@ -125,6 +127,8 @@ impl Lsp {
         );
 
         let (i, r, c, d) = (input.clone(), ready.clone(), changed.clone(), diags.clone());
+        let items: Arc<Mutex<Option<(u64, Vec<Item>)>>> = Default::default();
+        let incoming = items.clone();
         std::thread::spawn(move || {
             while let Some(msg) = read(&mut output) {
                 if msg["method"] == "textDocument/publishDiagnostics" {
@@ -139,6 +143,11 @@ impl Lsp {
                     c.store(true, Ordering::Relaxed);
                 } else if msg.get("method").is_some() && msg.get("id").is_some() {
                     send(&i, json!({"id": msg["id"], "result": null}));
+                } else if let Some(id) = msg["id"].as_u64().filter(|id| *id > 1) {
+                    if let Ok(mut out) = incoming.lock() {
+                        *out = Some((id, parse_items(&msg["result"])));
+                    }
+                    c.store(true, Ordering::Relaxed);
                 } else if msg["id"] == 1 {
                     send(&i, json!({"method": "initialized", "params": {}}));
                     r.store(true, Ordering::Relaxed);
@@ -154,6 +163,8 @@ impl Lsp {
             changed,
             diags,
             sent: HashMap::new(),
+            items,
+            next_id: 1,
         })
     }
 
@@ -207,5 +218,64 @@ impl Lsp {
 impl Drop for Lsp {
     fn drop(&mut self) {
         let _ = self.child.kill();
+    }
+}
+
+pub struct Item {
+    pub label: String,
+    pub insert: String,
+    pub filter: String,
+    pub sort: String,
+}
+
+fn parse_items(result: &Value) -> Vec<Item> {
+    let list = result.as_array().or_else(|| result["items"].as_array());
+    list.into_iter()
+        .flatten()
+        .map(|i| {
+            let label = i["label"].as_str().unwrap_or("").to_string();
+            let text = |v: &Value| v.as_str().map_or_else(|| label.clone(), str::to_string);
+            let new = &i["textEdit"]["newText"];
+            Item {
+                insert: text(if new.is_string() {
+                    new
+                } else {
+                    &i["insertText"]
+                }),
+                filter: text(&i["filterText"]),
+                sort: text(&i["sortText"]),
+                label,
+            }
+        })
+        .collect()
+}
+
+impl Lsp {
+    pub fn complete(&mut self, path: &Path, text: &Rope, line: usize, column: usize) {
+        let Some((_, version)) = self.sent.get_mut(path) else {
+            return;
+        };
+        *version += 1;
+        let uri = to_uri(path);
+        send(
+            &self.input,
+            json!({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": *version},
+                "contentChanges": [{"text": text.to_string()}]
+            }}),
+        );
+        self.next_id += 1;
+        send(
+            &self.input,
+            json!({"id": self.next_id, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": column}
+            }}),
+        );
+    }
+
+    pub fn take_items(&self) -> Option<Vec<Item>> {
+        let (id, items) = self.items.lock().ok()?.take()?;
+        (id == self.next_id).then_some(items)
     }
 }

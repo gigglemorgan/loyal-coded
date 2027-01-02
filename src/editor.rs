@@ -1,3 +1,4 @@
+mod completion;
 mod search;
 use crate::highlight::{highlight, styled};
 use gpui::*;
@@ -12,6 +13,7 @@ pub const SIDEBAR: f32 = 240.0;
 pub const TABS: f32 = 32.0;
 
 pub struct Editor {
+    comp: completion::Comp,
     pub diags: Vec<crate::lsp::Diag>,
     pub bottom: f32,
     find: Option<search::Find>,
@@ -51,6 +53,7 @@ impl Editor {
             find: None,
             bottom: 0.0,
             diags: vec![],
+            comp: Default::default(),
             undo: vec![],
             redo: vec![],
         }
@@ -121,6 +124,9 @@ impl Editor {
     }
 
     fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.comp_key(ev, cx) {
+            return;
+        }
         if self.find_key(ev, cx) {
             return;
         }
@@ -273,6 +279,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key))
             .relative()
             .children(self.bar(cx))
+            .children(self.popup())
             .size_full()
             .flex()
             .flex_col()

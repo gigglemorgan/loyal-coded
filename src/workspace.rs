@@ -715,6 +715,15 @@ impl Workspace {
         }
         if let Some(lsp) = &mut self.lsp {
             lsp.sync(&path, &text);
+            if let Some((text, line, column)) = tab.update(cx, |e, _| e.completion_request()) {
+                lsp.complete(&path, &text, line, column);
+            }
+            if let Some(items) = lsp.take_items() {
+                tab.update(cx, |e, cx| {
+                    e.set_completions(items);
+                    cx.notify();
+                });
+            }
             let diags = lsp.diags(&path);
             tab.update(cx, |e, cx| {
                 if e.diags != diags {
