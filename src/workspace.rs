@@ -7,9 +7,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const COMMANDS: [&str; 4] = ["Save", "Close Tab", "Next Tab", "Refresh File Tree"];
+const COMMANDS: [&str; 6] = [
+    "Git Commit All",
+    "Git Push",
+    "Save",
+    "Close Tab",
+    "Next Tab",
+    "Refresh File Tree",
+];
 
 pub struct Workspace {
+    branch: String,
+    changed: HashSet<PathBuf>,
     term: Option<Entity<crate::terminal::Terminal>>,
     show_term: bool,
     root: PathBuf,
@@ -103,6 +112,8 @@ impl Workspace {
             palette_focus: cx.focus_handle(),
             term: None,
             show_term: false,
+            branch: String::new(),
+            changed: HashSet::new(),
             query: None,
             selected: 0,
             files: vec![],
@@ -115,6 +126,7 @@ impl Workspace {
     }
 
     fn refresh(&mut self) {
+        self.git_status();
         self.rows.clear();
         list(&self.root, 0, &self.expanded, &mut self.rows);
     }
@@ -170,6 +182,9 @@ impl Workspace {
 
     fn results(&self) -> Vec<String> {
         let Some(q) = &self.query else { return vec![] };
+        if let Some(m) = q.strip_prefix('=') {
+            return vec![format!("Commit: {m}")];
+        }
         if let Some(text) = q.strip_prefix('?') {
             return self.search(text);
         }
@@ -205,6 +220,31 @@ impl Workspace {
                     cx.notify();
                 });
             }
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(m) = self
+            .query
+            .as_deref()
+            .and_then(|q| q.strip_prefix('='))
+            .map(str::to_string)
+        {
+            self.query = None;
+            self.commit(&m);
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if item == "Git Commit All" {
+            self.query = Some("=".into());
+            self.selected = 0;
+            cx.notify();
+            return;
+        }
+        if item == "Git Push" {
+            self.query = None;
+            self.push(cx);
             self.focus_active(window, cx);
             cx.notify();
             return;
@@ -299,6 +339,7 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            "s" => self.git_status(),
             "p" => {
                 self.files.clear();
                 walk(&self.root, &self.root, &mut self.files);
@@ -411,6 +452,11 @@ impl Render for Workspace {
                     .pl(px(8.0 + *depth as f32 * 14.0))
                     .whitespace_nowrap()
                     .hover(|s| s.bg(rgb(0x2a2d2e)))
+                    .text_color(rgb(if self.changed.iter().any(|c| c.starts_with(&path)) {
+                        0xe2c08d
+                    } else {
+                        0xd4d4d4
+                    }))
                     .child(format!("{icon}{}", name(&path)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if is_dir {
@@ -490,7 +536,7 @@ impl Render for Workspace {
                         div()
                             .px_2()
                             .text_color(rgb(0xf48771))
-                            .child(self.message.clone()),
+                            .child(format!("⎇ {}  {}", self.branch, self.message)),
                     ),
             )
             .child(
@@ -554,5 +600,72 @@ impl Workspace {
             }
         }
         out
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let text = if out.stderr.is_empty() {
+            out.stdout
+        } else {
+            out.stderr
+        };
+        Err(String::from_utf8_lossy(&text).trim().to_string())
+    }
+}
+
+impl Workspace {
+    fn git_status(&mut self) {
+        self.branch = git(&self.root, &["branch", "--show-current"])
+            .map(|b| b.trim().to_string())
+            .unwrap_or_default();
+        let status = git(&self.root, &["status", "--porcelain", "-z", "-uall"]).unwrap_or_default();
+        self.changed = status
+            .split('\0')
+            .filter(|l| l.as_bytes().get(2) == Some(&b' '))
+            .map(|l| self.root.join(&l[3..]))
+            .collect();
+    }
+
+    fn commit(&mut self, message: &str) {
+        if message.trim().is_empty() {
+            self.message = "Commit mesajı boş".into();
+            return;
+        }
+        let result = git(&self.root, &["add", "-A"])
+            .and_then(|_| git(&self.root, &["commit", "-m", message]));
+        self.message = match result {
+            Ok(_) => "Commit atıldı".into(),
+            Err(e) => e,
+        };
+        self.git_status();
+    }
+
+    fn push(&mut self, cx: &mut Context<Self>) {
+        self.message = "Push ediliyor...".into();
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { git(&root, &["push"]) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.message = match result {
+                    Ok(_) => "Push tamam".into(),
+                    Err(e) => e,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
